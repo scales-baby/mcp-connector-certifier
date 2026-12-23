@@ -33,6 +33,9 @@ const PAGES: Record<string, string> = {
     <h2>Troubleshooting</h2><p>If Claude says Shelf is not connected, remove the connector and add it again. Still stuck? Write to help@shelf.example.</p>`),
 };
 
+// 5,000 levels of nested properties. A schema value of "@deep" becomes this on the wire.
+const DEEP = '{"properties":{"deep":'.repeat(5_000) + "{}" + "}}".repeat(5_000);
+
 export class Site {
   auth: "oauth" | "lazy" | "none" = "oauth";
   era: "legacy" | "modern" = "legacy";
@@ -177,7 +180,8 @@ export async function startMock(site: Site): Promise<Mock> {
     const params = (message.params ?? {}) as Fields;
     const id = message.id;
     const reply = (result: Fields) => {
-      const body = JSON.stringify({ jsonrpc: "2.0", id, result });
+      // Spliced in as text: JSON.stringify overflows on nesting this deep before Node 26.
+      const body = JSON.stringify({ jsonrpc: "2.0", id, result }).replaceAll('"@deep"', () => DEEP);
       if (!site.stream) return void res.writeHead(200, { "content-type": "application/json" }).end(body);
       // Left open on purpose. A client must not wait for the stream to end.
       res.writeHead(200, { "content-type": "text/event-stream" });

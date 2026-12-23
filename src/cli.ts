@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { VERSION, certify, format, type Case } from "./certifier.js";
 
-const USAGE = `Usage: npx mcp-connector-certifier --url <url> [options]
+const USAGE = `Usage: mcp-connector-certifier --url <url> [options]
 
 Checks a remote MCP server against Claude's Connectors Directory requirements.
 

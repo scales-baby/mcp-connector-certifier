@@ -394,9 +394,7 @@ test("odd types from a server do not crash the run", async () => {
   s.tools.push({ name: "odd", title: 5, description: ["x"], annotations: "none", inputSchema: null } as unknown as Tool);
   // Turning these into text throws, or overflows the stack.
   const bad = { toString: 1 };
-  let deep: Fields = {};
-  for (let i = 0; i < 5_000; i++) deep = { properties: { deep } };
-  s.tools.push({ name: "worse", annotations: { title: bad }, inputSchema: { type: "object", required: [bad], ...deep } } as unknown as Tool);
+  s.tools.push({ name: "worse", annotations: { title: bad }, inputSchema: { type: "object", required: [bad], properties: { deep: "@deep" } } } as unknown as Tool);
   const report = await check(s);
   assert.equal(get(report, "tools.descriptions").status, "fail");
   for (const plant of [(s: Site) => void (s.resource = (d) => void (d.resource = bad)), meta((d) => void (d.issuer = bad))]) assert.equal((await check(site(plant), { login: false })).verdict, "not_ready");
@@ -460,7 +458,7 @@ const command = (args: string[], env: Record<string, string> = {}) =>
   );
 test("exit codes", async () => {
   for (const args of [[], ["--nope"], ["--url", "http://mcp.example.com"], ["--url", "https://mcp.example.com", "--latency-ms", "x"], ["--url", "https://mcp.example.com", "--cases", "/no/such/file"]]) assert.equal((await command(args)).code, 3, args.join(" "));
-  assert.match((await command(["--help"])).out, /Usage: npx mcp-connector-certifier --url/);
+  assert.match((await command(["--help"])).out, /Usage: mcp-connector-certifier --url/);
   assert.equal((await command(["--version"])).out.trim(), VERSION);
   const good = await startMock(site());
   const warned = await startMock(site(breaks("challenge_bare")));

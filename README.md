@@ -1,6 +1,6 @@
 # mcp-connector-certifier
 
-[![npm](https://img.shields.io/npm/v/mcp-connector-certifier)](https://www.npmjs.com/package/mcp-connector-certifier)
+[![Release](https://img.shields.io/github/v/release/scales-baby/mcp-connector-certifier)](https://github.com/scales-baby/mcp-connector-certifier/releases/latest)
 [![CI](https://github.com/scales-baby/mcp-connector-certifier/actions/workflows/ci.yml/badge.svg)](https://github.com/scales-baby/mcp-connector-certifier/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Zero runtime dependencies](https://img.shields.io/badge/runtime_dependencies-0-brightgreen)
@@ -8,7 +8,13 @@
 Find out what is wrong with your remote MCP server before you submit it to [Claude's Connectors Directory](https://claude.com/docs/connectors/directory).
 
 ```sh
-npx mcp-connector-certifier --url https://your-mcp.example.com/mcp
+npx https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp
+```
+
+It is not on npm yet, so it installs from the GitHub release. To get the short command used below, run:
+
+```sh
+npm install -g https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz
 ```
 
 It runs 57 checks on OAuth 2.1, PKCE, Streamable HTTP, tool annotations, prompt injection wording, and your privacy and docs pages. Each problem comes with a link to the rule behind it:
@@ -31,7 +37,7 @@ It works with servers that use OAuth, servers where only some tools need sign-in
 If your server needs sign-in, the command above only sees it from the outside. To check your tools as well, sign in with a **test account**:
 
 ```sh
-npx mcp-connector-certifier --url https://your-mcp.example.com/mcp --login
+mcp-connector-certifier --url https://your-mcp.example.com/mcp --login
 ```
 
 Your browser opens twice. The first approval is used to prove that a wrong PKCE verifier is refused. The second one signs in.
@@ -49,7 +55,7 @@ The run calls each tool marked `readOnlyHint: true` when the schema gives it val
 ```
 
 ```sh
-npx mcp-connector-certifier --url https://your-mcp.example.com/mcp --login --cases cases.json --allow-writes
+mcp-connector-certifier --url https://your-mcp.example.com/mcp --login --cases cases.json --allow-writes
 ```
 
 `{{create_task.task.id}}` takes a value from an earlier result. Tools that are not marked read-only are never called unless they are in your cases file and you pass `--allow-writes`. Neither are tools whose name sounds like a write, or whose hints contradict each other, unless they are in your cases file.
@@ -84,7 +90,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npx --yes mcp-connector-certifier@1 --url https://your-mcp.example.com/mcp --no-register --allow-incomplete
+      - run: npx --yes https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete
         env:
           MCP_CERTIFIER_TOKEN: ${{ secrets.MCP_TEST_TOKEN }}
 ```
@@ -103,7 +109,7 @@ Only run it against servers you are allowed to test.
 ## Options
 
 ```
-Usage: npx mcp-connector-certifier --url <url> [options]
+Usage: mcp-connector-certifier --url <url> [options]
 
 Checks a remote MCP server against Claude's Connectors Directory requirements.
 
