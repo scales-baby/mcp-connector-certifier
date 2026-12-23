@@ -3,6 +3,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { challengeIn, discover } from "./discovery.js";
+import { leaderboard, type Summary } from "./leaderboard.js";
 import {
   annotationProblems, apiReferenceProblems, asFields, catchAllProblems, clip as shorten, conversationInputs, descriptionProblems, docsGaps, hasContact, hiddenText,
   hintProblems, injection, internals, isGeneric, looksFailed, merge, missingPage, nameProblems, orders, placeholder, privacyGaps, prose, readPage, required,
@@ -11,7 +13,7 @@ import {
 } from "./rules.js";
 
 export type { Tool } from "./rules.js";
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 
 // ---------- the checks ----------
 
@@ -179,6 +181,7 @@ interface Reply {
   error?: string;
 }
 interface Ask {
+  maxBytes?: number;
   method?: string;
   headers?: Record<string, string>;
   body?: string;
@@ -201,7 +204,7 @@ const urlOf = (value: unknown, allowLocal: boolean): URL | null => {
 };
 
 // Never follows a redirect, so a token can only go where it was sent.
-async function ask(url: string, { method = "GET", headers = {}, body, until, timeoutMs = 10_000 }: Ask): Promise<Reply> {
+async function ask(url: string, { method = "GET", headers = {}, body, until, maxBytes, timeoutMs = 10_000 }: Ask): Promise<Reply> {
   const started = performance.now();
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), timeoutMs);
@@ -209,11 +212,16 @@ async function ask(url: string, { method = "GET", headers = {}, body, until, tim
   try {
     const res = await fetch(url, { method, headers: { "user-agent": `mcp-connector-certifier/${VERSION}`, ...headers }, body, redirect: "manual", signal: stop.signal });
     let text = "";
+    let bytes = 0;
     const reader = res.body?.getReader();
     const decoder = new TextDecoder();
     while (reader) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (maxBytes && (bytes += value.byteLength) > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { status: res.status, headers: res.headers, text: "", ms: took(), error: "body_limit" };
+      }
       text += decoder.decode(value, { stream: true });
       if (text.length > MAX_BODY || until?.(text)) {
         await reader.cancel().catch(() => {});
@@ -271,10 +279,35 @@ interface Client {
 
 // ---------- the run ----------
 
-export async function certify(options: Options): Promise<Report> {
-  const given = urlOf(options.url, true);
+function endpointUrl(url: string) {
+  const given = urlOf(url, true);
   if (!given) throw new Error("The URL must be a full https address with no user name in it. Plain http only works for this machine.");
   given.hash = "";
+  return given;
+}
+
+// Separate entry point so the short path cannot inherit credentials or run
+// login, client setup, tool, page, or protocol checks from the full CLI.
+export async function summarize(url: string): Promise<Summary> {
+  const given = endpointUrl(url);
+  const endpoint = given.pathname === "/" && !given.search ? given.origin : given.href;
+  const checkedAt = new Date().toISOString();
+  const deadline = performance.now() + 3_000;
+  const limits = () => ({ maxBytes: 524_288, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())) });
+  const first = await ask(endpoint, {
+    ...limits(), method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: LEGACY, capabilities: {}, clientInfo: CLIENT_INFO } }),
+    until: (text) => /\n\r?\n/.test(text) && rpcOf(text, 1) !== null,
+  });
+  return leaderboard({
+    url: endpoint, checkedAt, version: VERSION, first, initialized: !!asFields(rpcOf(first.text, 1)?.result),
+    safeUrl: (value) => urlOf(value, isLocal(given)),
+    get: (place) => ask(place, { ...limits(), headers: { accept: "application/json" } }),
+  });
+}
+
+export async function certify(options: Options): Promise<Report> {
+  const given = endpointUrl(options.url);
   const local = isLocal(given);
   const safeUrl = (value: unknown) => urlOf(value, local);
   for (const [flag, value] of [["privacy", options.privacyUrl], ["docs", options.docsUrl], ["support", options.supportUrl]] as const)
@@ -401,7 +434,6 @@ export async function certify(options: Options): Promise<Report> {
     hello = await start(null);
   }
   const origin = given.origin;
-  const route = new URL(endpoint).pathname.replace(/\/$/, "");
   const reached = hello.reply;
   const openToAll = hello.info !== null;
 
@@ -424,13 +456,6 @@ export async function certify(options: Options): Promise<Report> {
     return r;
   };
 
-  // What a WWW-Authenticate header says about where to sign in.
-  const challengeIn = (reply: Reply) => {
-    const header = reply.headers.get("www-authenticate") ?? "";
-    const param = (name: string) => header.match(new RegExp(`\\b${name}="([^"]*)"`, "i"))?.[1] ?? header.match(new RegExp(`\\b${name}=([^\\s,"]+)`, "i"))?.[1];
-    const pointer = /\bbearer\b/i.test(header) ? param("resource_metadata") : undefined;
-    return { pointer: safeUrl(pointer)?.href ?? null, raw: pointer, scope: param("scope") };
-  };
   const badToken = (await rpc("tools/list", {}, "certifier-not-a-real-token")).reply;
   // A server that starts signed out may still protect some tools. Only calling them shows how it asks for sign-in.
   const signedOut = new Map<string, Call>();
@@ -449,7 +474,7 @@ export async function certify(options: Options): Promise<Report> {
       if (gated || c.reply.status === 0) break;
     }
   }
-  const challenge = challengeIn(reached.status === 401 ? reached : (gated?.reply ?? badToken));
+  const challenge = challengeIn((reached.status === 401 ? reached : (gated?.reply ?? badToken)).headers, safeUrl);
   const fromClaude = await start(null, { origin: "https://claude.ai" });
   judge(
     "transport.origin",
@@ -457,26 +482,11 @@ export async function certify(options: Options): Promise<Report> {
     "Same answer with Origin https://claude.ai",
   );
 
-  // Protected resource metadata: where the 401 points, or the two well-known places.
-  const wellKnown = [...new Set([`${origin}/.well-known/oauth-protected-resource${route}`, `${origin}/.well-known/oauth-protected-resource`])];
-  let resource: Fields | null = null;
-  const resourceFindings = { fail: [] as string[], warn: [] as string[] };
-  for (const place of challenge.pointer ? [challenge.pointer, ...wellKnown.filter((w) => w !== challenge.pointer)] : wellKnown) {
-    const r = await timed("Protected resource metadata", http(place, { headers: { accept: "application/json" } }));
-    const doc = r.status === 200 ? asFields(parse(r.text)) : null;
-    if (doc) {
-      resource = doc;
-      const where = new URL(place).pathname;
-      const same = doc.resource === endpoint || doc.resource === submitted || (route === "" && doc.resource === `${origin}/`);
-      if (!same) resourceFindings.fail.push(`${where} says resource is ${clip(show(doc.resource))}, expected ${endpoint}`);
-      const servers = Array.isArray(doc.authorization_servers) ? doc.authorization_servers : [];
-      if (!safeUrl(servers[0])) resourceFindings.fail.push(`${where} lists no usable authorization_servers`);
-      else if (servers.length > 1) resourceFindings.warn.push(`${servers.length} authorization servers are listed, and Claude only uses the first`);
-      if (Array.isArray(doc.bearer_methods_supported) && doc.bearer_methods_supported.includes("query")) resourceFindings.fail.push(`${where} allows access tokens in the URL`);
-      break;
-    }
-    if (place === challenge.pointer) resourceFindings.fail.push(`The 401 points to ${clip(place)}, which returned ${r.status === 200 ? "something that is not JSON" : said(r)}`);
-  }
+  const { resource, issuer, server, offers, resourceFindings, challengeFindings, serverFindings, pkceFindings } = await discover({
+    endpoint, submitted, challenge, status: reached.status, safeUrl, clip, clientId: options.clientId,
+    legacyIssuer: !openToAll || !!gated,
+    read: (place, kind) => timed(kind === "resource" ? "Protected resource metadata" : "Authorization server metadata", http(place, { headers: { accept: "application/json" } })),
+  });
   const auth = !openToAll ? "oauth" : resource || gated ? "lazy" : "none";
 
   const oauthIds = every("oauth.");
@@ -484,68 +494,31 @@ export async function certify(options: Options): Promise<Report> {
     if (options.requireAuth) set("oauth.challenge", "fail", "The server answered without sign-in, and --require-auth was used");
     fill("na", oauthIds, "The server answers without sign-in and has no OAuth metadata");
   } else {
-    if (!resource) resourceFindings.fail.push(`No protected resource metadata at ${wellKnown.map((w) => new URL(w).pathname).join(" or ")}`);
     judge("oauth.resource_metadata", resourceFindings, `resource is ${endpoint}`);
 
     if (auth === "lazy") {
       if (options.requireAuth) set("oauth.challenge", "fail", "The server answered without sign-in, and --require-auth was used");
       else if (wrapped) set("oauth.challenge", "fail", `${wrapped.tool} asks for sign-in inside an HTTP 200 answer. Claude only shows its sign-in prompt for an HTTP 401.`);
-      else if (gated && challengeIn(gated.reply).pointer) set("oauth.challenge", "pass", `${gated.tool} gets HTTP 401 with resource_metadata when signed out`);
+      else if (gated && challengeIn(gated.reply.headers, safeUrl).pointer) set("oauth.challenge", "pass", `${gated.tool} gets HTTP 401 with resource_metadata when signed out`);
       else if (gated) set("oauth.challenge", resource ? "warn" : "fail", `${gated.tool} gets HTTP 401 when signed out, but with no resource_metadata pointer`);
       else set("oauth.challenge", "blocked", `The server starts without sign-in, and ${probed ? `none of the ${probed} read-only tools tried signed out asked for it` : "no tool was called"}. Check by hand that each protected tool answers HTTP 401 with a resource_metadata pointer.`);
       if (badToken.status === 401) set("oauth.bad_token", "pass", "HTTP 401");
       else if (badToken.status >= 500 || badToken.status === 0) set("oauth.bad_token", "fail", `${said(badToken)}, expected 401`);
       else set("oauth.bad_token", "na", "Listing tools is public on this server, so the token was not needed");
     } else {
-      const problems = { fail: [] as string[], warn: [] as string[] };
-      if (reached.status !== 401) problems.fail.push(`${said(reached)}, expected 401`);
-      else if (challenge.raw !== undefined && !challenge.pointer) problems.fail.push(`resource_metadata is not a usable https address: ${clip(challenge.raw)}`);
-      else if (!challenge.pointer) problems[resource ? "warn" : "fail"].push(`WWW-Authenticate has no Bearer resource_metadata pointer${resource ? ", so Claude has to guess the well-known path" : ""}`);
-      judge("oauth.challenge", problems, "HTTP 401 with resource_metadata");
+      judge("oauth.challenge", challengeFindings, "HTTP 401 with resource_metadata");
       judge("oauth.bad_token", { fail: badToken.status === 401 ? [] : [`${said(badToken)}, expected 401`] }, "HTTP 401");
     }
   }
 
-  // Authorization server metadata, in the order the MCP spec gives.
-  const listed = safeUrl(Array.isArray(resource?.authorization_servers) ? resource.authorization_servers[0] : undefined);
-  // Without resource metadata, older servers act as their own authorization server.
-  const issuer = listed ?? (resource ? null : new URL(origin));
-  let server: Fields | null = null;
   if (auth !== "none" && !issuer) block(["oauth.server_metadata"], "No authorization server to look up");
-  else if (auth !== "none" && issuer) {
-    const tail = issuer.pathname.replace(/\/$/, "");
-    const tried: string[] = [];
-    for (const place of new Set([`${issuer.origin}/.well-known/oauth-authorization-server${tail}`, `${issuer.origin}/.well-known/openid-configuration${tail}`, `${issuer.origin}${tail}/.well-known/openid-configuration`])) {
-      const r = await timed("Authorization server metadata", http(place, { headers: { accept: "application/json" } }));
-      server = r.status === 200 ? asFields(parse(r.text)) : null;
-      if (server) break;
-      tried.push(`${new URL(place).pathname}: ${r.status === 200 ? "not JSON" : said(r)}`);
-    }
-    const problems = { fail: server ? [] : tried, warn: [] as string[] };
-    if (server) {
-      if (typeof server.issuer !== "string" || server.issuer.replace(/\/$/, "") !== issuer.href.replace(/\/$/, "")) problems.fail.push(`issuer is ${clip(show(server.issuer))}, expected ${issuer.href.replace(/\/$/, "")}`);
-      for (const key of ["authorization_endpoint", "token_endpoint"]) if (!safeUrl(server[key])) problems.fail.push(`${key} is missing or not https`);
-      if (!offers("response_types_supported", "code")) problems.fail.push("response type code is not offered");
-      if (server.grant_types_supported !== undefined && !offers("grant_types_supported", "authorization_code")) problems.fail.push("the authorization_code grant is not offered");
-      if (!offers("grant_types_supported", "refresh_token")) problems.warn.push("the refresh_token grant is not listed, so people may have to sign in again when a token expires");
-      if (!options.clientId && !offers("token_endpoint_auth_methods_supported", "none")) problems.warn.push("public clients (auth method none) are not listed, and Claude registers as one");
-    }
-    judge("oauth.server_metadata", problems, `Issuer ${issuer.href.replace(/\/$/, "")}`);
-  }
-  function offers(key: string, value: string) {
-    const values = server?.[key];
-    return Array.isArray(values) && values.includes(value);
-  }
+  else if (auth !== "none" && issuer) judge("oauth.server_metadata", serverFindings, `Issuer ${issuer.href.replace(/\/$/, "")}`);
 
   const authorizeUrl = safeUrl(server?.authorization_endpoint);
   const tokenUrl = safeUrl(server?.token_endpoint);
   if (!server) block(["oauth.pkce_advertised", "oauth.legacy_grants"], "No authorization server metadata");
   else {
-    judge(
-      "oauth.pkce_advertised",
-      { fail: offers("code_challenge_methods_supported", "S256") ? [] : ["code_challenge_methods_supported does not list S256"], warn: offers("code_challenge_methods_supported", "plain") ? ["the weaker plain method is also listed"] : [] },
-      "S256 only",
-    );
+    judge("oauth.pkce_advertised", pkceFindings, "S256 only");
     const types = Array.isArray(server.response_types_supported) ? server.response_types_supported.map(show) : [];
     judge(
       "oauth.legacy_grants",

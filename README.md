@@ -8,7 +8,7 @@
 Find out what is wrong with your remote MCP server before you submit it to [Claude's Connectors Directory](https://claude.com/docs/connectors/directory).
 
 ```sh
-npx --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp
+npx --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz --url https://your-mcp.example.com/mcp
 ```
 
 It is not on npm yet, so it installs from the GitHub release. npm 12 blocks installs from a URL with `EALLOWREMOTE` unless you pass `--allow-remote=all`. The flag applies to that one command, and npm 10 and 11 accept it too.
@@ -16,7 +16,7 @@ It is not on npm yet, so it installs from the GitHub release. npm 12 blocks inst
 To get the short command used below, run:
 
 ```sh
-npm install -g --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz
+npm install -g --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz
 ```
 
 It runs 57 checks on OAuth 2.1, PKCE, Streamable HTTP, tool annotations, prompt injection wording, and your privacy and docs pages. Each problem comes with a link to the rule behind it:
@@ -33,6 +33,45 @@ OAuth and discovery
 You need Node 22 or later. If your privacy policy and docs are not at `/privacy` and `/docs` on the same host, add `--privacy-url` and `--docs-url`.
 
 It works with servers that use OAuth, servers where only some tools need sign-in, and servers with no sign-in. It speaks both the MCP 2025-11-25 handshake and the newer 2026-07-28 protocol, which has none.
+
+## Check your leaderboard score
+
+Use `--summary` for the five signed-out OAuth checks in the [remote MCP benchmark](https://github.com/scales-baby/mcp-oauth-benchmark). Give it the exact URL a client would use.
+
+```sh
+npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz --url https://your-mcp.example.com/mcp --summary
+```
+
+A server can earn one point for each of these signals.
+
+1. The signed-out `initialize` gets a 401 with a Bearer `resource_metadata` pointer.
+2. The protected resource metadata names that endpoint and identifies its issuer.
+3. The issuer metadata passes the authorization checks, including public clients and refresh tokens.
+4. PKCE advertises `S256` without `plain`.
+5. The issuer advertises an HTTPS registration endpoint (DCR) or client ID metadata documents (CIMD) with token auth method `none`.
+
+A warning loses the point. A public start, an unresolved endpoint or an incomplete discovery chain gets **Not scored**. The exit code is 0 for 5/5, 1 for a lower score and 2 for an unscored run. Use `--allow-incomplete` to accept an unscored run or `--require-auth` to fail a public start.
+
+The summary sends one signed-out `initialize` and up to six metadata GETs with a three-second budget. It ignores environment credentials and skips redirects, sign-in, registration, tools and page checks. A 5/5 measures discovery only. Compare it with the [Nest leaderboard](https://nest.scales.baby/mcp-leaderboard/).
+
+## Copy a README badge
+
+Copy the last line of a human-readable report into your README. For example, a 5/5 summary produces a line like this one.
+
+```md
+[![MCP OAuth Check](https://nest.scales.baby/api/mcp-badge?score=100)](https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fyour-mcp.example.com%2Fmcp)
+```
+
+The badge is a snapshot. Each discovery point is worth 20/100. Full runs show `ready`, `needs-work` or `blocked` according to the verdict. Unscored summaries show `blocked`. Rerun the command to update the badge.
+
+The CLI builds this text locally. Rendering the image sends only the score or status to Nest. The link includes your endpoint and opens the [checker](https://nest.scales.baby/mcp-checker/) with the address filled in. Only publish public URLs. Keep credentials out of URLs and review paths and query parameters before sharing. Use `--no-badge` to omit the line and both JSON link fields.
+
+```sh
+mcp-connector-certifier --url https://your-mcp.example.com/mcp --summary --json
+mcp-connector-certifier --url https://your-mcp.example.com/mcp --summary --json report.json --no-badge
+```
+
+`--json` alone writes a single JSON object to stdout. `--json report.json` saves a file alongside the human-readable output. Both include `badgeMarkdown` and `checkerUrl` by default. Summary JSON includes the five `checks`, a nullable `score`, `maxScore`, `outcome` and an `entry` matching the [leaderboard data](https://github.com/scales-baby/mcp-oauth-benchmark/blob/main/leaderboard-data.json). Local entries use the host as the name and the endpoint as the source.
 
 ## Run the full check
 
@@ -92,14 +131,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete
+      - run: npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete --no-badge
         env:
           MCP_CERTIFIER_TOKEN: ${{ secrets.MCP_TEST_TOKEN }}
 ```
 
 CI has no browser, so the sign-in checks stay blocked there. `--allow-incomplete` lets the job pass when nothing failed. Leave out the token to check only what is public. If you use one, it has to be valid when the job runs, or the command exits with 3.
 
-## What it does to your server
+## What the full check does to your server
 
 - It registers up to two OAuth clients per run, the way Claude does, and tries to register two unsafe ones that your server should refuse. `--no-register` turns this off.
 - It sends broken requests, made-up tokens and odd text such as unmatched brackets and a 10,000 character string.
@@ -135,7 +174,9 @@ Pages
   --support-url <url>    Default: a contact on those pages, then /support
 
 Result
-  --json <file>          Also write the report as JSON
+  --summary              Only the five signed-out OAuth discovery checks
+  --no-badge             Omit the README badge and checker link
+  --json [file]          Write JSON only to stdout, or also save it to a file
   --allow-incomplete     Exit 0 when nothing failed but some checks could not run
   --strict               Exit 1 on warnings too
   --latency-ms <n>       Warn above this response time. Default 3000

@@ -49,6 +49,7 @@ export class Site {
   stream = false;
   // Behaviours to break, by name. See `is(...)` below.
   broken = new Set<string>();
+  onRequest?: (req: IncomingMessage, body: string) => void;
   resource: (doc: Fields) => void = () => {};
   server: (doc: Fields) => void = () => {};
   // Changes a tool's answer on its way out.
@@ -240,6 +241,7 @@ export async function startMock(site: Site): Promise<Mock> {
     const url = new URL(req.url ?? "/", origin);
     let raw = "";
     for await (const chunk of req) raw += String(chunk);
+    site.onRequest?.(req, raw);
     const path = url.pathname;
     if (is("redirect_here") && path === site.path) return void res.writeHead(307, { location: `${path}/` }).end();
     if (path === site.path || (is("redirect_here") && path === `${site.path}/`)) {

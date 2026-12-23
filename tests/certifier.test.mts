@@ -3,11 +3,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHECKS, VERSION, certify, format, type CheckId, type Options, type Report, type Status } from "../dist/certifier.js";
+import { badge } from "../dist/badge.js";
+import { leaderboard, type Summary } from "../dist/leaderboard.js";
+import { CHECKS, VERSION, certify, format, summarize, type CheckId, type Options, type Report, type Status } from "../dist/certifier.js";
 import { apiReferenceProblems, catchAllProblems, docsGaps, hiddenText, hintProblems, injection, internals, missingPage, orders, placeholder, privacyGaps, readPage, sampleArgs, unsupportedUse, type Fields, type Tool } from "../dist/rules.js";
 import { CASES, Site, startMock, type Mock } from "./mock-server.mts";
 
@@ -453,8 +456,8 @@ test("text rules stay fast on a very large response", () => {
 // ---------- the command ----------
 
 const command = (args: string[], env: Record<string, string> = {}) =>
-  new Promise<{ code: number; out: string }>((resolve) =>
-    execFile(process.execPath, [join(root, "dist/cli.js"), ...args], { env: { ...process.env, MCP_CERTIFIER_TOKEN: "", MCP_CERTIFIER_CLIENT_SECRET: "", ...env } }, (e, stdout, stderr) => resolve({ code: e ? Number(e.code) : 0, out: stdout + stderr })),
+  new Promise<{ code: number; out: string; stdout: string }>((resolve) =>
+    execFile(process.execPath, [join(root, "dist/cli.js"), ...args], { env: { ...process.env, MCP_CERTIFIER_TOKEN: "", MCP_CERTIFIER_CLIENT_SECRET: "", ...env } }, (e, stdout, stderr) => resolve({ code: e ? Number(e.code) : 0, out: stdout + stderr, stdout })),
   );
 test("exit codes", async () => {
   for (const args of [[], ["--nope"], ["--url", "http://mcp.example.com"], ["--url", "https://mcp.example.com", "--latency-ms", "x"], ["--url", "https://mcp.example.com", "--cases", "/no/such/file"]]) assert.equal((await command(args)).code, 3, args.join(" "));
@@ -524,6 +527,245 @@ test("a refused token stops the run and says why", async () => {
     assert.match(run.out, /refused the access token you gave/);
   } finally {
     await mock.close();
+  }
+});
+
+// ---------- badge and public-discovery-v1 ----------
+
+test("the entire URL stays inside one Markdown-safe checker parameter", () => {
+  const url = "https://example.org:8443/v1/a%20b/(mcp)]?a=1&b=%2B%26&b=x+y";
+  const { checkerUrl, badgeMarkdown } = badge(url + "#private", 5);
+  const dest = new URL(checkerUrl);
+  assert.equal(dest.origin + dest.pathname, "https://nest.scales.baby/mcp-checker/");
+  assert.deepEqual([...dest.searchParams], [["url", url]]);
+  assert.doesNotMatch(checkerUrl, /[()\[\]\s#]/);
+  assert.equal(badgeMarkdown, `[![MCP OAuth Check](https://nest.scales.baby/api/mcp-badge?score=100)](${checkerUrl})`);
+});
+
+test("a badge never carries common credential parameters or user info", () => {
+  for (const url of ["https://user:pass@host.example/mcp", "https://host.example/mcp?access_token=hidden", "https://host.example/mcp?api%5Fkey=hidden"]) {
+    const link = badge(url, "not_ready");
+    assert.equal(link.checkerUrl, "https://nest.scales.baby/mcp-checker/");
+    assert.ok(!link.badgeMarkdown.includes("hidden"));
+  }
+});
+
+test("badges use Nest's three statuses or whole scores from 0 to 100", () => {
+  const expected = new Map<Report["verdict"] | number | null, string>([
+    ["ready", "status=ready"], ["incomplete", "status=blocked"], ["not_ready", "status=needs-work"], [null, "status=blocked"],
+    [0, "score=0"], [1, "score=20"], [2, "score=40"], [3, "score=60"], [4, "score=80"], [5, "score=100"],
+  ]);
+  for (const [value, query] of expected) {
+    const link = badge("https://example.org/mcp", value);
+    assert.equal(link.badgeMarkdown, `[![MCP OAuth Check](https://nest.scales.baby/api/mcp-badge?${query})](https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fexample.org%2Fmcp)`);
+  }
+});
+
+test("the last human line and --json file agree, and --no-badge suppresses both fields", async () => {
+  const mock = await startMock(site());
+  const dir = mkdtempSync(join(tmpdir(), "certifier-"));
+  try {
+    const file = join(dir, "report.json");
+    const args = ["--url", mock.url, "--no-register", "--no-calls", "--json", file];
+    const run = await command(args);
+    const json = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(run.code, 2);
+    assert.equal(json.verdict, "incomplete");
+    assert.equal(json.checkerUrl, "https://nest.scales.baby/mcp-checker/?url=" + encodeURIComponent(mock.url));
+    assert.equal(run.stdout.trimEnd().split("\n").at(-1), json.badgeMarkdown);
+    assert.match(json.badgeMarkdown, /mcp-badge\?status=blocked/);
+    assert.equal(run.stdout.match(/MCP OAuth Check/g)?.length, 1);
+    const bare = await command([...args, "--no-badge"]);
+    assert.equal(bare.code, run.code);
+    assert.doesNotMatch(bare.out + readFileSync(file, "utf8"), /mcp-badge|mcp-checker|badgeMarkdown|checkerUrl/);
+    assert.match(bare.stdout, /INCOMPLETE/);
+  } finally {
+    rmSync(dir, { recursive: true });
+    await mock.close();
+  }
+});
+
+test("a failed full check with bare --json writes a single JSON document and keeps exit 1", async () => {
+  const mock = await startMock(site(breaks("login_wall")));
+  try {
+    const result = await command(["--json", "--url", mock.url, "--no-register", "--no-calls"]);
+    assert.equal(result.code, 1);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict, "not_ready");
+    assert.match(report.badgeMarkdown, /status=needs-work/);
+    assert.ok(report.checkerUrl.endsWith(encodeURIComponent(mock.url)));
+  } finally {
+    await mock.close();
+  }
+});
+
+test("--summary sends just one signed-out initialize and two metadata GETs for a complete chain", async () => {
+  const requests: string[] = [];
+  const s = site();
+  s.server = (doc) => { doc.registration_endpoint = "https://issuer.example/register"; };
+  s.onRequest = (req, body) => {
+    for (const key of ["authorization", "cookie", "origin", "mcp-session-id"]) if (req.headers[key]) requests.push(key);
+    requests.push([req.method, req.url, body ? JSON.parse(body).method : ""].join(" ").trim());
+  };
+  const mock = await startMock(s);
+  const dir = mkdtempSync(join(tmpdir(), "certifier-"));
+  try {
+    const file = join(dir, "summary.json");
+    const run = await command(["--url", mock.url, "--summary", "--json", file], { MCP_CERTIFIER_TOKEN: "unused-secret", MCP_CERTIFIER_CLIENT_SECRET: "unused-secret" });
+    assert.equal(run.code, 0, run.out);
+    assert.deepEqual(requests, ["POST /mcp initialize", "GET /.well-known/oauth-protected-resource/mcp", "GET /.well-known/oauth-authorization-server"]);
+    assert.equal(mock.registrations(), 0);
+    assert.deepEqual(mock.called, []);
+    assert.match(run.stdout, /\| 127\.0\.0\.1 \| 5\/5 \| 401 \| yes \| yes \| no \|/);
+    assert.doesNotMatch(run.out, /unused-secret|tools\/list|Directory check/);
+    const report = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(report.profile, "public-discovery-v1");
+    assert.equal(report.score, 5);
+    assert.equal(report.maxScore, 5);
+    assert.equal(report.outcome, "pass");
+    assert.deepEqual(report.checks, { challenge: "pass", resourceMetadata: "pass", issuerMetadata: "pass", pkce: "pass", publicRegistrationAdvertised: true });
+    assert.deepEqual(report.entry, {
+      id: "127.0.0.1", name: "127.0.0.1", url: mock.url, source: mock.url, checkedAt: new Date(report.entry.checkedAt).toISOString(),
+      http: 401, error: null, outcome: "pass", score: 5, maxScore: 5, coreDiscovery: true, resource: "pass", issuer: "pass",
+      s256: true, dcr: true, cimd: false, allowOrigin: null, gaps: [], exclusions: [],
+    });
+    assert.equal(run.stdout.trimEnd().split("\n").at(-1), report.badgeMarkdown);
+    assert.match(report.badgeMarkdown, /score=100/);
+  } finally {
+    rmSync(dir, { recursive: true });
+    await mock.close();
+  }
+});
+
+describe("leaderboard scoring", () => {
+  const cases: [string, (s: Site) => void, number | null, string, string[]][] = [
+    ["CIMD for public clients counts without DCR", breaks("documents", "no_registration"), 5, "pass", []],
+    ["HTTP registration does not earn the HTTPS DCR point", (s) => { s.broken.delete("documents"); }, 4, "review", ["registration"]],
+    ["CIMD without auth method none is not automatic", (s) => { s.server = (d) => { d.token_endpoint_auth_methods_supported = ["private_key_jwt"]; }; }, 3, "review", ["public_client", "registration"]],
+    ["HTTPS DCR counts even without auth method none", (s) => { s.server = (d) => { d.registration_endpoint = "https://example.org/register"; delete d.token_endpoint_auth_methods_supported; }; }, 4, "review", ["public_client"]],
+    ["a bare challenge loses a point despite successful fallback", breaks("challenge_bare"), 4, "review", ["pointer"]],
+    ["resource mismatch is a discovery gap", (s) => { s.resource = (d) => { d.resource = "https://example.org/other"; }; }, 4, "discovery_gap", ["resource_mismatch"]],
+    ["a metadata warning costs one point", (s) => { s.server = (d) => { d.grant_types_supported = ["authorization_code"]; }; }, 4, "review", ["refresh"]],
+    ["S256 alongside plain is a warning", (s) => { s.server = (d) => { d.code_challenge_methods_supported = ["S256", "plain"]; }; }, 4, "review", ["pkce_extra"]],
+    ["absent S256 is a discovery gap", (s) => { s.server = (d) => { delete d.code_challenge_methods_supported; }; }, 4, "discovery_gap", ["s256"]],
+    ["public starts stay unscored even with complete metadata", (s) => { s.auth = "lazy"; }, null, "public_start", []],
+    ["resource document missing", breaks("no_metadata"), null, "discovery_gap", ["resource_unreadable"]],
+    ["issuer document missing", breaks("no_server_metadata"), null, "discovery_gap", ["issuer_unreadable"]],
+    ["a 403 is outside the 401 cohort", breaks("challenge_403"), null, "unresolved", ["http_403"]],
+    ["no redirect is followed", breaks("redirect_here"), null, "unresolved", ["http_307"]],
+    ["an out-of-scope pointer makes the fallback unscored", breaks("pointer_404"), null, "incomplete", []],
+  ];
+  for (const [name, change, score, outcome, gaps] of cases) test(name, async () => {
+    const s = site(breaks("documents"));
+    change(s);
+    const mock = await startMock(s);
+    try {
+      const summary = await summarize(mock.url);
+      assert.deepEqual([summary.score, summary.outcome, summary.entry.gaps], [score, outcome, gaps]);
+      if (outcome === "incomplete") assert.deepEqual(summary.entry.exclusions, ["resource_challenge"]);
+      if (outcome === "public_start") assert.equal(summary.checks.challenge, "not_tested");
+      assert.deepEqual(mock.called, []);
+      assert.equal(mock.registrations(), 0);
+    } finally {
+      await mock.close();
+    }
+  });
+});
+
+test("--summary --json - is clean stdout and --no-badge leaves the score and exit code alone", async () => {
+  const mock = await startMock(site(breaks("no_registration")));
+  try {
+    const args = ["--summary", "--url", mock.url, "--json", "-"];
+    const result = await command(args);
+    assert.equal(result.code, 1);
+    assert.match(JSON.parse(result.stdout).badgeMarkdown, /score=80/);
+    const plain = await command([...args, "--no-badge"]);
+    const report = JSON.parse(plain.stdout) as Summary;
+    assert.equal(plain.code, 1);
+    assert.equal(report.score, 4);
+    assert.doesNotMatch(plain.stdout, /badgeMarkdown|checkerUrl|nest\.scales\.baby/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("unscored summaries are blocked, and sign-in or tool options are rejected", async () => {
+  const mock = await startMock(site((s) => { s.auth = "none"; }));
+  try {
+    const args = ["--summary", "--url", mock.url];
+    const result = await command(args);
+    assert.equal(result.code, 2);
+    assert.match(result.stdout, /Not scored/);
+    assert.match(result.stdout, /status=blocked/);
+    assert.equal((await command([...args, "--allow-incomplete", "--no-badge"])).code, 0);
+    assert.equal((await command([...args, "--require-auth"])).code, 1);
+    for (const extra of [["--login"], ["--allow-writes"], ["--cases", "missing.json"]]) {
+      const bad = await command([...args, ...extra]);
+      assert.equal(bad.code, 3);
+      assert.match(bad.out, /only reads signed-out/);
+    }
+  } finally {
+    await mock.close();
+  }
+});
+
+test("rate limits and server errors stop metadata reads without manufacturing a score", async () => {
+  for (const status of [429, 503]) {
+    let requests = 0;
+    const report = await leaderboard({
+      url: "https://example.org/mcp", checkedAt: new Date().toISOString(), version: VERSION, initialized: false,
+      first: { status: 401, headers: new Headers({ "www-authenticate": 'Bearer resource_metadata="https://example.org/.well-known/oauth-protected-resource/mcp"' }) },
+      safeUrl: (s) => typeof s === "string" ? new URL(s) : null,
+      get: async () => { requests++; return { status, text: "" }; },
+    });
+    assert.equal(requests, 1);
+    assert.equal(report.score, null);
+    assert.equal(report.outcome, "incomplete");
+    assert.deepEqual(report.entry.gaps, []);
+  }
+});
+
+test("unreachable and oversized replies cannot produce a numeric badge", async () => {
+  const s = site(breaks("documents"));
+  s.resource = (doc) => { doc.description = "x".repeat(524_288); };
+  const mock = await startMock(s);
+  try {
+    const large = await summarize(mock.url);
+    assert.equal(large.score, null);
+    assert.equal(large.outcome, "incomplete");
+    assert.equal(large.entry.dcr, null);
+  } finally {
+    await mock.close();
+  }
+  const unavailable = await summarize(mock.url);
+  assert.equal(unavailable.score, null);
+  assert.equal(unavailable.outcome, "unresolved");
+  assert.equal(unavailable.entry.http, null);
+  assert.deepEqual(unavailable.entry.gaps, ["no_answer"]);
+});
+
+test("a slow server cannot keep the summary waiting for the full check timeout", async () => {
+  const server = createServer(() => {});
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const report = await summarize(`http://127.0.0.1:${address.port}/mcp`);
+    assert.equal(report.score, null);
+    assert.equal(report.entry.error, "timeout");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("README commands use the packaged version and allow remote tarballs", () => {
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const commands = readme.split("\n").filter((line) => /\bnpx\b.*\.tgz/.test(line));
+  assert.ok(commands.length > 0);
+  for (const line of commands) {
+    assert.ok(line.includes("--allow-remote=all"));
+    assert.ok(line.includes(`/download/v${VERSION}/mcp-connector-certifier-${VERSION}.tgz`));
   }
 });
 

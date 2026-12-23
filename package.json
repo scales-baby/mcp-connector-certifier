@@ -1,6 +1,6 @@
 {
   "name": "mcp-connector-certifier",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Check your remote MCP server against Claude's Connectors Directory requirements before you submit it.",
   "keywords": ["mcp", "model-context-protocol", "claude", "claude-connector", "connectors-directory", "anthropic", "oauth", "pkce", "streamable-http", "cli", "ci"],
   "homepage": "https://github.com/scales-baby/mcp-connector-certifier#readme",

@@ -3,7 +3,9 @@
 import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { VERSION, certify, format, type Case } from "./certifier.js";
+import { badge } from "./badge.js";
+import { VERSION, certify, format, summarize, type Case, type Report } from "./certifier.js";
+import { formatSummary, type Summary } from "./leaderboard.js";
 
 const USAGE = `Usage: mcp-connector-certifier --url <url> [options]
 
@@ -29,7 +31,9 @@ Pages
   --support-url <url>    Default: a contact on those pages, then /support
 
 Result
-  --json <file>          Also write the report as JSON
+  --summary              Only the five signed-out OAuth discovery checks
+  --no-badge             Omit the README badge and checker link
+  --json [file]          Write JSON only to stdout, or also save it to a file
   --allow-incomplete     Exit 0 when nothing failed but some checks could not run
   --strict               Exit 1 on warnings too
   --latency-ms <n>       Warn above this response time. Default 3000
@@ -63,9 +67,25 @@ function openInBrowser(link: string) {
   execFile(command as string, args as string[], () => {});
 }
 
+function output(report: Report | Summary, file: string | undefined, noBadge = false) {
+  const summary = "entry" in report;
+  const link = noBadge ? undefined : summary ? badge(report.entry.url, report.score) : badge(report.endpoint, report.verdict);
+  if (file) {
+    const json = JSON.stringify({ ...report, ...link }, null, 2);
+    if (file === "-") return console.log(json);
+    writeFileSync(file, json + "\n");
+  }
+  console.log(summary ? formatSummary(report) : format(report));
+  if (link) console.log("\n" + link.badgeMarkdown);
+}
+
 async function main(): Promise<number> {
+  // Preserve --json <file>. A bare --json or --json - is machine-only stdout.
+  const args = process.argv.slice(2);
   const { values } = parseArgs({
+    args: args.map((arg, i) => arg === "--json" && (i === args.length - 1 || /^-./.test(args[i + 1]!)) ? "--json=-" : arg),
     options: {
+      summary: { type: "boolean" }, "no-badge": { type: "boolean" },
       url: { type: "string" }, login: { type: "boolean" }, "client-id": { type: "string" }, "callback-port": { type: "string" }, "no-register": { type: "boolean" },
       "require-auth": { type: "boolean" }, cases: { type: "string" }, "allow-writes": { type: "boolean" }, "no-calls": { type: "boolean" }, "privacy-url": { type: "string" },
       "docs-url": { type: "string" }, "support-url": { type: "string" }, json: { type: "string" }, "allow-incomplete": { type: "boolean" }, strict: { type: "boolean" },
@@ -77,6 +97,16 @@ async function main(): Promise<number> {
     return 0;
   }
   if (!values.url) throw new Error("--url is required. See --help.");
+  if (values.summary) {
+    if (values.login || values["client-id"] || values.cases || values["allow-writes"] || values["callback-port"]) {
+      throw new Error("--summary only reads signed-out OAuth metadata. Remove sign-in and tool call options.");
+    }
+    const report = await summarize(values.url);
+    output(report, values.json, values["no-badge"]);
+    if (report.score === 5) return 0;
+    if (report.score !== null || (values["require-auth"] && report.outcome === "public_start")) return 1;
+    return values["allow-incomplete"] ? 0 : 2;
+  }
   const whole = (flag: "latency-ms" | "callback-port", max: number) => {
     const text = values[flag];
     if (text === undefined) return undefined;
@@ -89,8 +119,7 @@ async function main(): Promise<number> {
     allowWrites: values["allow-writes"], noCalls: values["no-calls"], privacyUrl: values["privacy-url"], docsUrl: values["docs-url"], supportUrl: values["support-url"],
     latencyMs: whole("latency-ms", 600_000), open: openInBrowser, log: (line) => console.error(line),
   });
-  console.log(format(report));
-  if (values.json) writeFileSync(values.json, JSON.stringify(report, null, 2) + "\n");
+  output(report, values.json, values["no-badge"]);
   if (report.verdict === "not_ready" || (values.strict && report.results.some((r) => r.status === "warn"))) return 1;
   return report.verdict === "ready" || values["allow-incomplete"] ? 0 : 2;
 }
