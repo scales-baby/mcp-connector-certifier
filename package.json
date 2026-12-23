@@ -1,0 +1,39 @@
+{
+  "name": "mcp-connector-certifier",
+  "version": "1.0.0",
+  "description": "Check your remote MCP server against Claude's Connectors Directory requirements before you submit it.",
+  "keywords": ["mcp", "model-context-protocol", "claude", "claude-connector", "connectors-directory", "anthropic", "oauth", "pkce", "streamable-http", "cli", "ci"],
+  "homepage": "https://github.com/scales-baby/mcp-connector-certifier#readme",
+  "bugs": "https://github.com/scales-baby/mcp-connector-certifier/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/scales-baby/mcp-connector-certifier.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "mcp-connector-certifier": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/certifier.d.ts",
+      "default": "./dist/certifier.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist"],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc",
+    "typecheck:tests": "tsc -p tests",
+    "test": "npm run build && npm run typecheck:tests && node --test tests/certifier.test.mts",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^7.1.2"
+  }
+}
