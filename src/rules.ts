@@ -27,6 +27,9 @@ export const clip = (text: string, max = 90) => {
   return flat.length > max ? flat.slice(0, max) + "..." : flat;
 };
 
+// Server text can carry terminal escape codes. None may reach a report.
+export const printable = (text: string) => text.replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, " ").replace(/##(?=\[|vso)/g, "# #");
+
 // Server values can be any JSON. String() throws on some objects, so use this.
 export const show = (value: unknown): string => (typeof value === "string" ? value : value === undefined ? "missing" : value !== null && typeof value === "object" ? "not a string" : String(value));
 

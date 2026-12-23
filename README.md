@@ -8,7 +8,7 @@
 Find out what is wrong with your remote MCP server before you submit it to [Claude's Connectors Directory](https://claude.com/docs/connectors/directory).
 
 ```sh
-npx --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz --url https://your-mcp.example.com/mcp
+npx --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.2.0/mcp-connector-certifier-1.2.0.tgz --url https://your-mcp.example.com/mcp
 ```
 
 It is not on npm yet, so it installs from the GitHub release. npm 12 blocks installs from a URL with `EALLOWREMOTE` unless you pass `--allow-remote=all`. The flag applies to that one command, and npm 10 and 11 accept it too.
@@ -16,7 +16,7 @@ It is not on npm yet, so it installs from the GitHub release. npm 12 blocks inst
 To get the short command used below, run:
 
 ```sh
-npm install -g --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz
+npm install -g --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.2.0/mcp-connector-certifier-1.2.0.tgz
 ```
 
 It runs 57 checks on OAuth 2.1, PKCE, Streamable HTTP, tool annotations, prompt injection wording, and your privacy and docs pages. Each problem comes with a link to the rule behind it:
@@ -34,12 +34,77 @@ You need Node 22 or later. If your privacy policy and docs are not at `/privacy`
 
 It works with servers that use OAuth, servers where only some tools need sign-in, and servers with no sign-in. It speaks both the MCP 2025-11-25 handshake and the newer 2026-07-28 protocol, which has none.
 
+## Check directory readiness
+
+Use `--directory-check` for a quick signed-out answer before you submit. It needs no account and changes nothing on your server.
+
+```sh
+npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.2.0/mcp-connector-certifier-1.2.0.tgz --url https://your-mcp.example.com/mcp --directory-check
+```
+
+```
+  PASS    The server uses HTTPS
+  PASS    Signed-out calls get a 401 that points to the sign-in metadata
+  PASS    Protected resource metadata names this exact URL
+  PASS    Authorization server metadata is complete
+  PASS    Metadata offers PKCE S256
+  FAIL    Metadata offers the refresh_token grant  [refresh_token]
+          - the refresh_token grant is not listed, so people may have to sign in again when a token expires
+          - https://claude.com/docs/connectors/building/authentication
+  PASS    Metadata offers a way for Claude to register
+  PASS    Metadata links to a privacy policy and documentation
+
+7 passed, 1 failed, 0 warnings, 0 blocked, 0 not applicable
+NOT READY. Fix every FAIL, then run again.
+```
+
+| Check | What it proves | Fails when |
+| --- | --- | --- |
+| `https` | The server uses HTTPS | The address is plain http, does not answer, or is on this machine |
+| `challenge` | Signed-out calls get a 401 that points to the sign-in metadata | There is no 401, or its `WWW-Authenticate` header has no Bearer `resource_metadata` pointer ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)) |
+| `resource_metadata` | Protected resource metadata names this exact URL | The document is missing, names another URL, or lists no authorization server |
+| `server_metadata` | Authorization server metadata is complete | The document ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) or OpenID Connect) is missing, or its issuer, endpoints or code flow are wrong |
+| `pkce` | Metadata offers PKCE S256 | `S256` is not listed |
+| `refresh_token` | Metadata offers the refresh_token grant | `refresh_token` is not in `grant_types_supported` |
+| `registration` | Metadata offers a way for Claude to register | There is no https `registration_endpoint` ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)) and no client ID metadata document support |
+| `policy_links` | Metadata links to a privacy policy and documentation | Never. It warns and names the missing links, because you can also enter them in the submission form |
+
+It sends a signed-out `initialize`, sometimes a `server/discover` for newer servers, and up to six metadata GETs. It never signs in, registers a client, calls a tool or opens your pages, and it ignores environment credentials. A plain http address gets no request at all.
+
+This check is stricter than Anthropic's docs in two places. Claude can sometimes guess the metadata address without the pointer, and a missing refresh grant only makes people sign in more often. Both count as a failure here because they cause trouble for real users. If Anthropic holds an OAuth client for you, a failed `registration` check does not apply to you.
+
+A server with no sign-in can still be ready, and its OAuth checks show as not applicable. Add `--require-auth` if yours should ask for sign-in. If only some of your tools need sign-in, the `challenge` check stays blocked until you run the full check.
+
+The exit code is 0 when ready, 1 when something failed and 2 when something could not be proven. `--strict` also exits 1 on warnings. `--allow-incomplete` accepts blocked checks.
+
+Add `--json` for a machine-readable result. Add `--summary` to get the leaderboard score in the same report.
+
+```json
+{
+  "version": "1.2.0",
+  "endpoint": "https://your-mcp.example.com/mcp",
+  "directoryCheck": {
+    "ready": false,
+    "passed": 7,
+    "failed": 1,
+    "warnings": 0,
+    "blocked": 0,
+    "notApplicable": 0,
+    "checks": [{ "id": "https", "title": "The server uses HTTPS", "status": "pass", "detail": "https://your-mcp.example.com", "source": "https://claude.com/docs/connectors/building/submission" }]
+  }
+}
+```
+
+The example shows one of the eight `checks`. The badge fields described below are included too.
+
+Ready here means ready for the [full check](#run-the-full-check), which covers your tools, sign-in and pages. To try the public checks without installing anything, use the [Nest MCP checker](https://nest.scales.baby/mcp-checker/).
+
 ## Check your leaderboard score
 
 Use `--summary` for the five signed-out OAuth checks in the [remote MCP benchmark](https://github.com/scales-baby/mcp-oauth-benchmark). Give it the exact URL a client would use.
 
 ```sh
-npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz --url https://your-mcp.example.com/mcp --summary
+npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.2.0/mcp-connector-certifier-1.2.0.tgz --url https://your-mcp.example.com/mcp --summary
 ```
 
 A server can earn one point for each of these signals.
@@ -62,7 +127,7 @@ Copy the last line of a human-readable report into your README. For example, a 5
 [![MCP OAuth Check](https://nest.scales.baby/api/mcp-badge?score=100)](https://nest.scales.baby/mcp-checker/?url=https%3A%2F%2Fyour-mcp.example.com%2Fmcp)
 ```
 
-The badge is a snapshot. Each discovery point is worth 20/100. Full runs show `ready`, `needs-work` or `blocked` according to the verdict. Unscored summaries show `blocked`. Rerun the command to update the badge.
+The badge is a snapshot. Each discovery point is worth 20/100. Full runs and directory checks show `ready`, `needs-work` or `blocked` according to the verdict. With `--summary`, the badge shows the score. Unscored summaries show `blocked`. Rerun the command to update the badge.
 
 The CLI builds this text locally. Rendering the image sends only the score or status to Nest. The link includes your endpoint and opens the [checker](https://nest.scales.baby/mcp-checker/) with the address filled in. Only publish public URLs. Keep credentials out of URLs and review paths and query parameters before sharing. Use `--no-badge` to omit the line and both JSON link fields.
 
@@ -131,7 +196,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.1.0/mcp-connector-certifier-1.1.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete --no-badge
+      - run: npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.2.0/mcp-connector-certifier-1.2.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete --no-badge
         env:
           MCP_CERTIFIER_TOKEN: ${{ secrets.MCP_TEST_TOKEN }}
 ```
@@ -174,11 +239,12 @@ Pages
   --support-url <url>    Default: a contact on those pages, then /support
 
 Result
+  --directory-check      Only a quick signed-out check of what the directory needs
   --summary              Only the five signed-out OAuth discovery checks
   --no-badge             Omit the README badge and checker link
   --json [file]          Write JSON only to stdout, or also save it to a file
   --allow-incomplete     Exit 0 when nothing failed but some checks could not run
-  --strict               Exit 1 on warnings too
+  --strict               Exit 1 on warnings too, except in a summary score
   --latency-ms <n>       Warn above this response time. Default 3000
   --version, --help
 
@@ -288,6 +354,8 @@ console.log(format(report));
 if (report.verdict === "not_ready") process.exitCode = 1;
 ```
 
+`directoryCheck(url)` and `formatDirectory(report)` do the same for the readiness check.
+
 ## What it cannot tell you
 
 A pass is not approval. Anthropic makes the final call. This tool cannot tell whether a description is honest, whether you own the API you call, or how your connector feels in a real chat. Before you submit, [add your server as a custom connector](https://claude.com/docs/connectors/building/testing) and use every tool once.
@@ -301,7 +369,7 @@ npm ci
 npm test
 ```
 
-Each check has at least one planted fault in `tests/certifier.test.mts` that proves it works. Please add one with any new check.
+Each check has at least one planted fault in `tests/certifier.test.mts` that proves it works. The readiness checks have theirs in `tests/directory.test.mts`. Please add one with any new check.
 
 ## License
 

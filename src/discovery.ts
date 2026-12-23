@@ -2,6 +2,8 @@
 // Only the caller can send requests. This code reads metadata, never registers a client.
 import { asFields, show, type Fields, type Findings } from "./rules.js";
 
+export const NO_REFRESH = "the refresh_token grant is not listed, so people may have to sign in again when a token expires";
+
 type Address = (value: unknown) => URL | null;
 type Read = (url: string, kind: "resource" | "authorization", via: string) => Promise<{ status: number; text: string; error?: string }>;
 
@@ -108,7 +110,7 @@ export async function discover({ endpoint, submitted, challenge, status, safeUrl
     for (const key of ["authorization_endpoint", "token_endpoint"]) if (!safeUrl(server[key])) serverFindings.fail.push(`${key} is missing or not https`);
     if (!code) serverFindings.fail.push("response type code is not offered");
     if (!grant) serverFindings.fail.push("the authorization_code grant is not offered");
-    if (!refresh) serverFindings.warn.push("the refresh_token grant is not listed, so people may have to sign in again when a token expires");
+    if (!refresh) serverFindings.warn.push(NO_REFRESH);
     if (!clientId && !publicClient) serverFindings.warn.push("public clients (auth method none) are not listed, and Claude registers as one");
   }
   const pkceFindings: Findings = {

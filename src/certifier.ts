@@ -4,16 +4,18 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { challengeIn, discover } from "./discovery.js";
+import { LABEL, judgeDirectory, type DirectoryReport } from "./directory.js";
 import { leaderboard, type Summary } from "./leaderboard.js";
 import {
   annotationProblems, apiReferenceProblems, asFields, catchAllProblems, clip as shorten, conversationInputs, descriptionProblems, docsGaps, hasContact, hiddenText,
-  hintProblems, injection, internals, isGeneric, looksFailed, merge, missingPage, nameProblems, orders, placeholder, privacyGaps, prose, readPage, required,
+  hintProblems, injection, internals, isGeneric, looksFailed, merge, missingPage, nameProblems, orders, placeholder, printable, privacyGaps, prose, readPage, required,
   sampleArgs, schemaProblems, secretKeys, show, soundsLikeWrite, titleProblems, unsupportedUse, wantsSignIn,
   type Fields, type Findings, type Json, type Page, type Tool,
 } from "./rules.js";
 
+export { formatDirectory, type DirectoryCheck, type DirectoryReport, type DirectoryResult } from "./directory.js";
 export type { Tool } from "./rules.js";
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 
 // ---------- the checks ----------
 
@@ -306,6 +308,52 @@ export async function summarize(url: string): Promise<Summary> {
   });
 }
 
+// Also separate, for the same reason: one signed-out start, then metadata GETs.
+export async function directoryCheck(url: string, { requireAuth = false, timeoutMs = 10_000 }: Pick<Options, "requireAuth" | "timeoutMs"> = {}): Promise<DirectoryReport> {
+  const plain = URL.canParse(url) ? new URL(url) : null;
+  const report = (endpoint: string, seen: Omit<Parameters<typeof judgeDirectory>[0], "endpoint" | "sources" | "requireAuth" | "safeUrl">): DirectoryReport => ({
+    version: VERSION, endpoint, directoryCheck: judgeDirectory({ endpoint, sources: SOURCES, requireAuth, safeUrl, ...seen }),
+  });
+  const local = plain !== null && isLocal(plain);
+  const safeUrl = (value: unknown) => urlOf(value, local);
+  if (plain?.protocol === "http:" && !local && !plain.username && !plain.password) {
+    plain.hash = "";
+    return report(plain.href, { unfit: "This is a plain http address. The directory only takes https." });
+  }
+  const given = endpointUrl(url);
+  const endpoint = given.pathname === "/" && !given.search ? given.origin : given.href;
+  const unfit = local ? "This server is on this machine. The directory needs a public https address, so run again against that." : undefined;
+  const limits = { maxBytes: 524_288, timeoutMs };
+  const send = (method: string, params: Fields, headers: Record<string, string> = {}) =>
+    ask(endpoint, {
+      ...limits, method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      until: (text) => /\n\r?\n/.test(text) && rpcOf(text, 1) !== null,
+    });
+  const started = (r: Reply) => r.status >= 200 && r.status < 300 && asFields(rpcOf(r.text, 1)?.result) !== null;
+
+  let first = await send("initialize", { protocolVersion: LEGACY, capabilities: {}, clientInfo: CLIENT_INFO });
+  if (first.status === 0) return report(endpoint, { unfit, silent: `Could not connect to ${endpoint}: ${said(first)}` });
+  const moved = first.status >= 300 && first.status < 400;
+  if (first.status !== 401 && !moved && !started(first)) {
+    // Servers on the 2026-07-28 protocol have no initialize.
+    const _meta = { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientInfo": CLIENT_INFO, "io.modelcontextprotocol/clientCapabilities": {} };
+    const modern = await send("server/discover", { _meta }, { "mcp-protocol-version": MODERN, "mcp-method": "server/discover" });
+    if (modern.status === 401 || started(modern)) first = modern;
+  }
+  const challenge = challengeIn(first.status === 401 ? first.headers : new Headers(), safeUrl);
+  let unsure = false;
+  const discovery = await discover({
+    endpoint, submitted: endpoint, challenge, status: first.status, safeUrl, clip: shorten, legacyIssuer: first.status === 401,
+    async read(place) {
+      const r = await ask(place, { ...limits, headers: { accept: "application/json" } });
+      if (r.status === 0 || r.status === 429 || r.status >= 500) unsure = true;
+      return r;
+    },
+  });
+  return report(endpoint, { unfit, seen: { status: first.status, location: moved ? first.headers.get("location") : null, open: started(first), challenge, discovery, unsure } });
+}
+
 export async function certify(options: Options): Promise<Report> {
   const given = endpointUrl(options.url);
   const local = isLocal(given);
@@ -331,8 +379,7 @@ export async function certify(options: Options): Promise<Report> {
   const redact = (text: string) => [...secrets].reduce((t, s) => (s.length >= 6 ? t.replaceAll(s, "[hidden]") : t), text);
   // Hide first, then shorten. A secret cut in half would no longer be recognised.
   const clip = (text: string, max?: number) => shorten(redact(text), max);
-  // Server text can carry terminal escape codes. None may reach the report.
-  const clean = (text: string) => redact(text).replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, " ").replace(/##(?=\[|vso)/g, "# #");
+  const clean = (text: string) => printable(redact(text));
   const log = (line: string) => options.log?.(redact(line));
   const set = (id: CheckId, status: Status, detail: string) => {
     const [, title, source] = CHECKS[id];
@@ -1228,7 +1275,6 @@ export async function certify(options: Options): Promise<Report> {
 
 // ---------- report ----------
 
-const LABEL: Record<Status, string> = { pass: "PASS   ", fail: "FAIL   ", warn: "WARN   ", blocked: "BLOCKED", na: "N/A    " };
 const SIGN_IN: Record<Report["auth"], string> = { oauth: "OAuth", lazy: "OAuth, with some tools open to everyone", none: "none, the server answers everyone", unknown: "unknown, the server did not answer" };
 export function format(report: Report): string {
   const lines = [`Claude Connectors Directory check: ${report.endpoint}`, `Sign-in: ${SIGN_IN[report.auth]}`];

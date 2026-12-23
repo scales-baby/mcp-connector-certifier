@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { badge } from "./badge.js";
-import { VERSION, certify, format, summarize, type Case, type Report } from "./certifier.js";
+import { VERSION, certify, directoryCheck, format, formatDirectory, summarize, type Case, type DirectoryReport, type Report } from "./certifier.js";
+import { directoryVerdict } from "./directory.js";
 import { formatSummary, type Summary } from "./leaderboard.js";
 
 const USAGE = `Usage: mcp-connector-certifier --url <url> [options]
@@ -31,11 +32,12 @@ Pages
   --support-url <url>    Default: a contact on those pages, then /support
 
 Result
+  --directory-check      Only a quick signed-out check of what the directory needs
   --summary              Only the five signed-out OAuth discovery checks
   --no-badge             Omit the README badge and checker link
   --json [file]          Write JSON only to stdout, or also save it to a file
   --allow-incomplete     Exit 0 when nothing failed but some checks could not run
-  --strict               Exit 1 on warnings too
+  --strict               Exit 1 on warnings too, except in a summary score
   --latency-ms <n>       Warn above this response time. Default 3000
   --version, --help
 
@@ -67,15 +69,20 @@ function openInBrowser(link: string) {
   execFile(command as string, args as string[], () => {});
 }
 
-function output(report: Report | Summary, file: string | undefined, noBadge = false) {
-  const summary = "entry" in report;
-  const link = noBadge ? undefined : summary ? badge(report.entry.url, report.score) : badge(report.endpoint, report.verdict);
+function output(report: Report | Summary | DirectoryReport | (Summary & DirectoryReport), file: string | undefined, noBadge = false) {
+  const link = noBadge ? undefined
+    : "entry" in report ? badge(report.entry.url, report.score)
+    : badge(report.endpoint, "directoryCheck" in report ? directoryVerdict(report.directoryCheck) : report.verdict);
   if (file) {
     const json = JSON.stringify({ ...report, ...link }, null, 2);
     if (file === "-") return console.log(json);
     writeFileSync(file, json + "\n");
   }
-  console.log(summary ? formatSummary(report) : format(report));
+  const parts = [];
+  if ("entry" in report) parts.push(formatSummary(report));
+  if ("directoryCheck" in report) parts.push(formatDirectory(report));
+  if ("results" in report) parts.push(format(report));
+  console.log(parts.join("\n\n"));
   if (link) console.log("\n" + link.badgeMarkdown);
 }
 
@@ -85,7 +92,7 @@ async function main(): Promise<number> {
   const { values } = parseArgs({
     args: args.map((arg, i) => arg === "--json" && (i === args.length - 1 || /^-./.test(args[i + 1]!)) ? "--json=-" : arg),
     options: {
-      summary: { type: "boolean" }, "no-badge": { type: "boolean" },
+      summary: { type: "boolean" }, "directory-check": { type: "boolean" }, "no-badge": { type: "boolean" },
       url: { type: "string" }, login: { type: "boolean" }, "client-id": { type: "string" }, "callback-port": { type: "string" }, "no-register": { type: "boolean" },
       "require-auth": { type: "boolean" }, cases: { type: "string" }, "allow-writes": { type: "boolean" }, "no-calls": { type: "boolean" }, "privacy-url": { type: "string" },
       "docs-url": { type: "string" }, "support-url": { type: "string" }, json: { type: "string" }, "allow-incomplete": { type: "boolean" }, strict: { type: "boolean" },
@@ -101,11 +108,20 @@ async function main(): Promise<number> {
     if (values.login || values["client-id"] || values.cases || values["allow-writes"] || values["callback-port"]) {
       throw new Error("--summary only reads signed-out OAuth metadata. Remove sign-in and tool call options.");
     }
-    const report = await summarize(values.url);
-    output(report, values.json, values["no-badge"]);
-    if (report.score === 5) return 0;
-    if (report.score !== null || (values["require-auth"] && report.outcome === "public_start")) return 1;
-    return values["allow-incomplete"] ? 0 : 2;
+  }
+  if (values["directory-check"] && ["login", "client-id", "cases", "allow-writes", "callback-port", "privacy-url", "docs-url", "support-url"].some((flag) => values[flag as keyof typeof values])) {
+    throw new Error("--directory-check only reads signed-out OAuth metadata. Remove sign-in, tool call and page options.");
+  }
+  if (values.summary || values["directory-check"]) {
+    const summary = values.summary ? await summarize(values.url) : undefined;
+    const directory = values["directory-check"] ? await directoryCheck(values.url, { requireAuth: values["require-auth"] }) : undefined;
+    output({ ...summary, ...directory } as Summary | DirectoryReport, values.json, values["no-badge"]);
+    const failed =
+      (summary && summary.score !== 5 && (summary.score !== null || (values["require-auth"] && summary.outcome === "public_start"))) ||
+      (directory && (directory.directoryCheck.failed > 0 || (values.strict && directory.directoryCheck.warnings > 0)));
+    if (failed) return 1;
+    const unproven = summary?.score === null || directory?.directoryCheck.ready === false;
+    return unproven && !values["allow-incomplete"] ? 2 : 0;
   }
   const whole = (flag: "latency-ms" | "callback-port", max: number) => {
     const text = values[flag];
