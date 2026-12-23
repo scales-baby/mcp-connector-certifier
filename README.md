@@ -8,13 +8,15 @@
 Find out what is wrong with your remote MCP server before you submit it to [Claude's Connectors Directory](https://claude.com/docs/connectors/directory).
 
 ```sh
-npx https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp
+npx --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp
 ```
 
-It is not on npm yet, so it installs from the GitHub release. To get the short command used below, run:
+It is not on npm yet, so it installs from the GitHub release. npm 12 blocks installs from a URL with `EALLOWREMOTE` unless you pass `--allow-remote=all`. The flag applies to that one command, and npm 10 and 11 accept it too.
+
+To get the short command used below, run:
 
 ```sh
-npm install -g https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz
+npm install -g --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz
 ```
 
 It runs 57 checks on OAuth 2.1, PKCE, Streamable HTTP, tool annotations, prompt injection wording, and your privacy and docs pages. Each problem comes with a link to the rule behind it:
@@ -90,7 +92,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npx --yes https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete
+      - run: npx --yes --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.0.0/mcp-connector-certifier-1.0.0.tgz --url https://your-mcp.example.com/mcp --no-register --allow-incomplete
         env:
           MCP_CERTIFIER_TOKEN: ${{ secrets.MCP_TEST_TOKEN }}
 ```
