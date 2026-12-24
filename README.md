@@ -7,6 +7,12 @@
 
 Find out what is wrong with your remote MCP server before you submit it to [Claude's Connectors Directory](https://claude.com/docs/connectors/directory).
 
+> **[Try it in your browser](https://nest.scales.baby/mcp-checker/)**. Paste your server's URL to run the public, signed-out checks. It is free, with no install or sign-up.
+>
+> We also build Nest (`https://nest.scales.baby/mcp`), which is live in Claude's Connectors Directory, the [Official MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.scales-baby/nest) and [Glama](https://glama.ai/mcp/connectors/io.github.scales-baby/nest).
+
+Or run the full checker from your terminal:
+
 ```sh
 npx --allow-remote=all https://github.com/scales-baby/mcp-connector-certifier/releases/download/v1.2.0/mcp-connector-certifier-1.2.0.tgz --url https://your-mcp.example.com/mcp
 ```
